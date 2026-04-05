@@ -55,6 +55,44 @@ var listEventsCmd = &cobra.Command{
 		pageToken, _ := cmd.Flags().GetString("page-token")
 		output, _ := cmd.Flags().GetString("output")
 
+		userToken := resolveOptionalUserToken(cmd)
+
+		// 当同时指定了 start-time 和 end-time 且无分页参数时，使用 InstanceView API
+		// 直接返回时间范围内的日程，避免增量同步 API 遍历所有历史数据
+		// 当用户指定了 page-token 或 page-size 时，保留增量同步分页流程
+		if startTime != "" && endTime != "" && pageToken == "" && pageSize == 0 {
+			events, err := client.InstanceViewEvents(calendarID, startTime, endTime, userToken)
+			if err != nil {
+				return err
+			}
+
+			if output == "json" {
+				return printJSON(map[string]any{"events": events})
+			}
+
+			if len(events) == 0 {
+				fmt.Println("未找到日程")
+				return nil
+			}
+
+			fmt.Printf("共找到 %d 个日程:\n\n", len(events))
+			for i, event := range events {
+				fmt.Printf("[%d] %s\n", i+1, event.Summary)
+				fmt.Printf("    日程 ID:   %s\n", event.EventID)
+				fmt.Printf("    开始时间:  %s\n", event.StartTime)
+				fmt.Printf("    结束时间:  %s\n", event.EndTime)
+				if event.Location != "" {
+					fmt.Printf("    地点:      %s\n", event.Location)
+				}
+				if event.Status != "" {
+					fmt.Printf("    状态:      %s\n", event.Status)
+				}
+				fmt.Println()
+			}
+			return nil
+		}
+
+		// 未指定完整时间范围时，使用增量同步 API（原有逻辑）
 		params := &client.ListEventsParams{
 			CalendarID: calendarID,
 			StartTime:  startTime,
@@ -63,7 +101,7 @@ var listEventsCmd = &cobra.Command{
 			PageToken:  pageToken,
 		}
 
-		events, nextToken, hasMore, err := client.ListEvents(params)
+		events, nextToken, hasMore, err := client.ListEvents(params, userToken)
 		if err != nil {
 			return err
 		}
@@ -116,4 +154,5 @@ func init() {
 	listEventsCmd.Flags().Int("page-size", 50, "每页数量")
 	listEventsCmd.Flags().String("page-token", "", "分页标记")
 	listEventsCmd.Flags().StringP("output", "o", "", "输出格式（json）")
+	listEventsCmd.Flags().String("user-access-token", "", "User Access Token（可选，用于访问个人日历）")
 }

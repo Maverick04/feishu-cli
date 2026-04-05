@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/riba2534/feishu-cli/internal/config"
 )
 
 // mustMarkFlagRequired 标记 flag 为必填，如果失败则 panic
@@ -117,6 +118,20 @@ func isValidToken(token string) bool {
 		}
 	}
 	return true
+}
+
+// resolveOptionalUserToken 从命令行参数、配置文件、环境变量中获取 User Access Token（可选）
+// 优先级: 命令行参数 > 配置文件 > 环境变量
+// 与搜索场景不同，日历场景下 token 是可选的，未提供时返回空字符串
+func resolveOptionalUserToken(cmd *cobra.Command) string {
+	token, _ := cmd.Flags().GetString("user-access-token")
+	if token == "" {
+		token = config.Get().UserAccessToken
+	}
+	if token == "" {
+		token = os.Getenv("FEISHU_USER_ACCESS_TOKEN")
+	}
+	return token
 }
 
 // splitAndTrim 按逗号分割字符串并去除空白

@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	larkcore "github.com/larksuite/oapi-sdk-go/v3/core"
 	larkcalendar "github.com/larksuite/oapi-sdk-go/v3/service/calendar/v4"
 )
 
@@ -202,7 +203,69 @@ type ListEventsParams struct {
 }
 
 // ListEvents 列出日程
-func ListEvents(params *ListEventsParams) ([]*CalendarEvent, string, bool, error) {
+// 当指定了 start_time/end_time 且未指定 page_token 时，自动翻页收集所有匹配日程。
+// 当指定了 page_token 时（手动分页），只返回单页结果。
+func ListEvents(params *ListEventsParams, userAccessToken ...string) ([]*CalendarEvent, string, bool, error) {
+	var opts []larkcore.RequestOptionFunc
+	if len(userAccessToken) > 0 && userAccessToken[0] != "" {
+		opts = append(opts, larkcore.WithUserAccessToken(userAccessToken[0]))
+	}
+
+	// 解析时间参数
+	var startTs, endTs string
+	var err error
+	if params.StartTime != "" {
+		startTs, err = parseTimeToTimestamp(params.StartTime)
+		if err != nil {
+			return nil, "", false, fmt.Errorf("解析开始时间失败: %w", err)
+		}
+	}
+	if params.EndTime != "" {
+		endTs, err = parseTimeToTimestamp(params.EndTime)
+		if err != nil {
+			return nil, "", false, fmt.Errorf("解析结束时间失败: %w", err)
+		}
+	}
+
+	// 手动分页模式：只返回单页
+	if params.PageToken != "" {
+		return listEventsSinglePage(params, startTs, endTs, opts)
+	}
+
+	// 无时间范围时保持单页行为，避免默认 list-events 翻遍所有历史数据
+	if params.StartTime == "" || params.EndTime == "" {
+		return listEventsSinglePage(params, startTs, endTs, opts)
+	}
+
+	// 自动翻页模式：仅在有界时间范围（start_time + end_time 都指定）时触发
+	var allEvents []*CalendarEvent
+	pageToken := ""
+	const maxPages = 50 // 安全上限，防止无限循环
+
+	for i := 0; i < maxPages; i++ {
+		p := &ListEventsParams{
+			CalendarID: params.CalendarID,
+			StartTime:  params.StartTime,
+			EndTime:    params.EndTime,
+			PageSize:   params.PageSize,
+			PageToken:  pageToken,
+		}
+		events, nextToken, hasMore, err := listEventsSinglePage(p, startTs, endTs, opts)
+		if err != nil {
+			return nil, "", false, err
+		}
+		allEvents = append(allEvents, events...)
+		if !hasMore || nextToken == "" {
+			return allEvents, "", false, nil
+		}
+		pageToken = nextToken
+	}
+
+	return allEvents, pageToken, true, nil
+}
+
+// listEventsSinglePage 获取单页日程数据
+func listEventsSinglePage(params *ListEventsParams, startTs, endTs string, opts []larkcore.RequestOptionFunc) ([]*CalendarEvent, string, bool, error) {
 	client, err := GetClient()
 	if err != nil {
 		return nil, "", false, err
@@ -211,31 +274,24 @@ func ListEvents(params *ListEventsParams) ([]*CalendarEvent, string, bool, error
 	reqBuilder := larkcalendar.NewListCalendarEventReqBuilder().
 		CalendarId(params.CalendarID)
 
-	if params.StartTime != "" {
-		startTs, err := parseTimeToTimestamp(params.StartTime)
-		if err != nil {
-			return nil, "", false, fmt.Errorf("解析开始时间失败: %w", err)
-		}
+	if startTs != "" {
 		reqBuilder.StartTime(startTs)
-	}
-
-	if params.EndTime != "" {
-		endTs, err := parseTimeToTimestamp(params.EndTime)
-		if err != nil {
-			return nil, "", false, fmt.Errorf("解析结束时间失败: %w", err)
+		// 仅在首次请求（无 page_token）时设置 anchor_time
+		if params.PageToken == "" {
+			reqBuilder.AnchorTime(startTs)
 		}
+	}
+	if endTs != "" {
 		reqBuilder.EndTime(endTs)
 	}
-
 	if params.PageSize > 0 {
 		reqBuilder.PageSize(params.PageSize)
 	}
-
 	if params.PageToken != "" {
 		reqBuilder.PageToken(params.PageToken)
 	}
 
-	resp, err := client.Calendar.CalendarEvent.List(Context(), reqBuilder.Build())
+	resp, err := client.Calendar.CalendarEvent.List(Context(), reqBuilder.Build(), opts...)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("获取日程列表失败: %w", err)
 	}
@@ -493,8 +549,73 @@ func GetPrimaryCalendar() (*Calendar, error) {
 	}, nil
 }
 
+// InstanceViewEvents 使用 InstanceView API 获取指定时间范围内的所有日程实例。
+// 与 ListEvents（增量同步 API）不同，InstanceView 直接返回时间范围内的日程，
+// 无需翻页遍历历史数据。
+func InstanceViewEvents(calendarID, startTime, endTime string, userAccessToken ...string) ([]*CalendarEvent, error) {
+	client, err := GetClient()
+	if err != nil {
+		return nil, err
+	}
+
+	startTs, err := parseTimeToTimestamp(startTime)
+	if err != nil {
+		return nil, fmt.Errorf("解析开始时间失败: %w", err)
+	}
+	endTs, err := parseTimeToTimestamp(endTime)
+	if err != nil {
+		return nil, fmt.Errorf("解析结束时间失败: %w", err)
+	}
+
+	reqBuilder := larkcalendar.NewInstanceViewCalendarEventReqBuilder().
+		CalendarId(calendarID).
+		StartTime(startTs).
+		EndTime(endTs)
+
+	var opts []larkcore.RequestOptionFunc
+	if len(userAccessToken) > 0 && userAccessToken[0] != "" {
+		opts = append(opts, larkcore.WithUserAccessToken(userAccessToken[0]))
+	}
+
+	resp, err := client.Calendar.CalendarEvent.InstanceView(Context(), reqBuilder.Build(), opts...)
+	if err != nil {
+		return nil, fmt.Errorf("获取日程实例失败: %w", err)
+	}
+
+	if !resp.Success() {
+		return nil, fmt.Errorf("获取日程实例失败: code=%d, msg=%s", resp.Code, resp.Msg)
+	}
+
+	var events []*CalendarEvent
+	if resp.Data != nil && resp.Data.Items != nil {
+		for _, item := range resp.Data.Items {
+			event := &CalendarEvent{
+				EventID:             StringVal(item.EventId),
+				OrganizerID: StringVal(item.OrganizerCalendarId),
+				Summary:             StringVal(item.Summary),
+				Description:         StringVal(item.Description),
+				Status:              StringVal(item.Status),
+				Visibility:          StringVal(item.Visibility),
+				AppLink:             StringVal(item.AppLink),
+			}
+			if item.StartTime != nil {
+				event.StartTime = timestampToRFC3339(StringVal(item.StartTime.Timestamp), StringVal(item.StartTime.Timezone))
+			}
+			if item.EndTime != nil {
+				event.EndTime = timestampToRFC3339(StringVal(item.EndTime.Timestamp), StringVal(item.EndTime.Timezone))
+			}
+			if item.Location != nil {
+				event.Location = StringVal(item.Location.Name)
+			}
+			events = append(events, event)
+		}
+	}
+
+	return events, nil
+}
+
 // SearchEvents 搜索日程
-func SearchEvents(calendarID, query string, startTime, endTime string, pageToken string, pageSize int) ([]*CalendarEvent, string, error) {
+func SearchEvents(calendarID, query string, startTime, endTime string, pageToken string, pageSize int, userAccessToken ...string) ([]*CalendarEvent, string, error) {
 	client, err := GetClient()
 	if err != nil {
 		return nil, "", err
@@ -541,7 +662,12 @@ func SearchEvents(calendarID, query string, startTime, endTime string, pageToken
 		reqBuilder.PageToken(pageToken)
 	}
 
-	resp, err := client.Calendar.CalendarEvent.Search(Context(), reqBuilder.Build())
+	var opts []larkcore.RequestOptionFunc
+	if len(userAccessToken) > 0 && userAccessToken[0] != "" {
+		opts = append(opts, larkcore.WithUserAccessToken(userAccessToken[0]))
+	}
+
+	resp, err := client.Calendar.CalendarEvent.Search(Context(), reqBuilder.Build(), opts...)
 	if err != nil {
 		return nil, "", fmt.Errorf("搜索日程失败: %w", err)
 	}
@@ -615,7 +741,7 @@ func AddEventAttendees(calendarID, eventID string, attendees []*EventAttendee) e
 }
 
 // ListEventAttendees 列出日程参与人
-func ListEventAttendees(calendarID, eventID string, pageSize int, pageToken string) ([]*EventAttendee, string, bool, error) {
+func ListEventAttendees(calendarID, eventID string, pageSize int, pageToken string, userAccessToken ...string) ([]*EventAttendee, string, bool, error) {
 	client, err := GetClient()
 	if err != nil {
 		return nil, "", false, err
@@ -632,7 +758,12 @@ func ListEventAttendees(calendarID, eventID string, pageSize int, pageToken stri
 		reqBuilder.PageToken(pageToken)
 	}
 
-	resp, err := client.Calendar.CalendarEventAttendee.List(Context(), reqBuilder.Build())
+	var opts []larkcore.RequestOptionFunc
+	if len(userAccessToken) > 0 && userAccessToken[0] != "" {
+		opts = append(opts, larkcore.WithUserAccessToken(userAccessToken[0]))
+	}
+
+	resp, err := client.Calendar.CalendarEventAttendee.List(Context(), reqBuilder.Build(), opts...)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("获取日程参与人列表失败: %w", err)
 	}

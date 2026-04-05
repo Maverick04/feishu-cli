@@ -111,7 +111,8 @@ var calendarAttendeeListCmd = &cobra.Command{
 		pageToken, _ := cmd.Flags().GetString("page-token")
 		output, _ := cmd.Flags().GetString("output")
 
-		attendees, nextPageToken, hasMore, err := client.ListEventAttendees(calendarID, eventID, pageSize, pageToken)
+		userToken := resolveOptionalUserToken(cmd)
+		attendees, nextPageToken, hasMore, err := client.ListEventAttendees(calendarID, eventID, pageSize, pageToken, userToken)
 		if err != nil {
 			return err
 		}
@@ -165,4 +166,5 @@ func init() {
 	calendarAttendeeListCmd.Flags().Int("page-size", 0, "每页数量")
 	calendarAttendeeListCmd.Flags().String("page-token", "", "分页标记")
 	calendarAttendeeListCmd.Flags().StringP("output", "o", "", "输出格式（json）")
+	calendarAttendeeListCmd.Flags().String("user-access-token", "", "User Access Token（可选）")
 }

@@ -38,7 +38,8 @@ var calendarEventSearchCmd = &cobra.Command{
 		pageSize, _ := cmd.Flags().GetInt("page-size")
 		output, _ := cmd.Flags().GetString("output")
 
-		events, nextPageToken, err := client.SearchEvents(calendarID, query, startTime, endTime, pageToken, pageSize)
+		userToken := resolveOptionalUserToken(cmd)
+		events, nextPageToken, err := client.SearchEvents(calendarID, query, startTime, endTime, pageToken, pageSize, userToken)
 		if err != nil {
 			return err
 		}
@@ -85,5 +86,6 @@ func init() {
 	calendarEventSearchCmd.Flags().String("page-token", "", "分页标记")
 	calendarEventSearchCmd.Flags().StringP("output", "o", "", "输出格式（json）")
 
+	calendarEventSearchCmd.Flags().String("user-access-token", "", "User Access Token（可选，用于访问个人日历）")
 	mustMarkFlagRequired(calendarEventSearchCmd, "calendar-id", "query")
 }
